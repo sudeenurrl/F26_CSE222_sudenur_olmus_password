@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from application.password_entry_service import (
     PasswordEntry,
@@ -23,6 +23,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             geometry=Mock(),
             _add_main_entry=Mock(),
             _save_password_entry=Mock(),
+            _open_search_window=Mock(),
             _search_password_entry=Mock(),
             _display_all_password_entries=Mock(),
             show_start_screen=Mock(),
@@ -44,7 +45,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         buttons_by_text = {options["text"]: options for options, _ in created_buttons}
         self.assertEqual(buttons_by_text["Search"]["state"], "normal")
         self.assertIs(
-            buttons_by_text["Search"]["command"], window._search_password_entry
+            buttons_by_text["Search"]["command"], window._open_search_window
         )
         self.assertIs(
             buttons_by_text["Update"]["command"], window._save_password_entry
@@ -61,6 +62,11 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             description=Mock(get=Mock(return_value=description)),
             entry_username=Mock(get=Mock(return_value=username)),
             entry_password=Mock(get=Mock(return_value=password)),
+            _search_window=Mock(),
+            _search_description=Mock(get=Mock(return_value=description)),
+            _search_result_description=Mock(),
+            _search_result_username=Mock(),
+            _search_result_password=Mock(),
             _display_all_window=None,
             _display_all_table=None,
         )
@@ -68,6 +74,16 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             MainWindow._refresh_open_display_all_window, window
         )
         window._populate_display_all_table = MainWindow._populate_display_all_table
+        window._open_search_window = MethodType(MainWindow._open_search_window, window)
+        window._search_password_entry = MethodType(
+            MainWindow._search_password_entry, window
+        )
+        window._clear_search_results = MethodType(
+            MainWindow._clear_search_results, window
+        )
+        window._close_search_window = MethodType(
+            MainWindow._close_search_window, window
+        )
         return window
 
     def test_update_saves_entry_before_showing_success(self):
@@ -264,8 +280,20 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             MainWindow._search_password_entry(window)
 
         storage.find_entry.assert_called_once_with(" email ")
-        window.entry_username.set.assert_called_once_with("saved-user")
-        window.entry_password.set.assert_called_once_with("saved-password")
+        self.assertEqual(
+            window._search_result_description.set.call_args_list,
+            [call(""), call("Email")],
+        )
+        self.assertEqual(
+            window._search_result_username.set.call_args_list,
+            [call(""), call("saved-user")],
+        )
+        self.assertEqual(
+            window._search_result_password.set.call_args_list,
+            [call(""), call("saved-password")],
+        )
+        window.entry_username.set.assert_not_called()
+        window.entry_password.set.assert_not_called()
         error.assert_not_called()
         info.assert_not_called()
 
@@ -280,6 +308,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         storage_class.assert_not_called()
         error.assert_called_once()
         self.assertEqual(error.call_args.args[0], "Missing Description")
+        window._search_result_description.set.assert_called_once_with("")
+        window._search_result_username.set.assert_called_once_with("")
+        window._search_result_password.set.assert_called_once_with("")
         info.assert_not_called()
 
     def test_search_with_no_match_shows_helpful_message(self):
@@ -292,8 +323,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             MainWindow._search_password_entry(window)
 
         storage.find_entry.assert_called_once_with("Email")
-        window.entry_username.set.assert_not_called()
-        window.entry_password.set.assert_not_called()
+        window._search_result_description.set.assert_called_once_with("")
+        window._search_result_username.set.assert_called_once_with("")
+        window._search_result_password.set.assert_called_once_with("")
         error.assert_not_called()
         self.assertEqual(info.call_args.args[0], "Entry Not Found")
 
@@ -315,11 +347,97 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         error.assert_called_once_with(
             "Storage Error",
             "Saved password entries could not be read.",
-            parent=window,
+            parent=window._search_window,
         )
-        window.entry_username.set.assert_not_called()
-        window.entry_password.set.assert_not_called()
+        window._search_result_description.set.assert_called_once_with("")
+        window._search_result_username.set.assert_called_once_with("")
+        window._search_result_password.set.assert_called_once_with("")
         info.assert_not_called()
+
+    def test_search_window_masks_password_and_provides_search_and_close_controls(self):
+        window = self.make_window()
+        window._search_window = None
+        entry_widgets = []
+        buttons = []
+
+        def make_entry(parent, **kwargs):
+            entry = Mock()
+            entry_widgets.append((parent, kwargs, entry))
+            return entry
+
+        def make_button(parent, **kwargs):
+            buttons.append((parent, kwargs))
+            return Mock()
+
+        def make_string_var(**kwargs):
+            return Mock(master=kwargs["master"])
+
+        with patch("gui.main_window.tk.Toplevel") as toplevel, patch(
+            "gui.main_window.tk.StringVar", side_effect=make_string_var
+        ), patch("gui.main_window.ttk.Frame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Label", return_value=Mock()
+        ), patch("gui.main_window.ttk.LabelFrame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Entry", side_effect=make_entry
+        ), patch("gui.main_window.ttk.Button", side_effect=make_button):
+            MainWindow._open_search_window(window)
+
+        toplevel.assert_called_once_with(window)
+        self.assertIn("Search Password Entries", window._search_window.title.call_args.args)
+        self.assertIn("Search", [options["text"] for _, options in buttons])
+        self.assertIn("Close", [options["text"] for _, options in buttons])
+        password_options = [
+            options
+            for _, options, _ in entry_widgets
+            if options.get("show") == "*"
+        ]
+        self.assertEqual(len(password_options), 1)
+        self.assertEqual(password_options[0]["state"], "readonly")
+
+    def test_opening_search_again_raises_the_existing_window(self):
+        window = self.make_window()
+        existing_window = Mock()
+        existing_window.winfo_exists.return_value = True
+        window._search_window = existing_window
+
+        with patch("gui.main_window.tk.Toplevel") as toplevel:
+            MainWindow._open_search_window(window)
+
+        toplevel.assert_not_called()
+        existing_window.lift.assert_called_once_with()
+        existing_window.focus_set.assert_called_once_with()
+
+    def test_search_window_can_be_reopened_after_close(self):
+        window = self.make_window()
+        window._search_window = None
+        first_window = Mock()
+        first_window.winfo_exists.return_value = True
+        second_window = Mock()
+        second_window.winfo_exists.return_value = True
+
+        def make_string_var(**kwargs):
+            return Mock(master=kwargs["master"])
+
+        def make_entry(parent, **kwargs):
+            return Mock(name=f"{type(parent).__name__}-{len(kwargs)}")
+
+        with patch(
+            "gui.main_window.tk.Toplevel",
+            side_effect=(first_window, second_window),
+        ) as toplevel, patch(
+            "gui.main_window.tk.StringVar", side_effect=make_string_var
+        ), patch("gui.main_window.ttk.Frame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Label", return_value=Mock()
+        ), patch("gui.main_window.ttk.LabelFrame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Entry",
+            side_effect=make_entry,
+        ), patch("gui.main_window.ttk.Button", return_value=Mock()):
+            MainWindow._open_search_window(window)
+            MainWindow._close_search_window(window)
+            MainWindow._open_search_window(window)
+
+        self.assertEqual(toplevel.call_count, 2)
+        first_window.destroy.assert_called_once_with()
+        self.assertIs(window._search_window, second_window)
 
     def test_display_all_sorts_descriptions_and_masks_passwords(self):
         window = self.make_window()
@@ -617,8 +735,18 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             ), patch("gui.main_window.messagebox.showerror") as error:
                 MainWindow._search_password_entry(search_window)
 
-            search_window.entry_username.set.assert_called_once_with("fake-beta-user")
-            search_window.entry_password.set.assert_called_once_with("fake-beta-secret")
+            self.assertEqual(
+                search_window._search_result_description.set.call_args_list,
+                [call(""), call("Beta")],
+            )
+            self.assertEqual(
+                search_window._search_result_username.set.call_args_list,
+                [call(""), call("fake-beta-user")],
+            )
+            self.assertEqual(
+                search_window._search_result_password.set.call_args_list,
+                [call(""), call("fake-beta-secret")],
+            )
             error.assert_not_called()
 
             tree = Mock()
@@ -696,8 +824,18 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
                     ("Forum", "saved-user", "********"),
                 ],
             )
-            window.entry_username.set.assert_called_once_with("fake-user")
-            window.entry_password.set.assert_called_once_with("fake-password")
+            self.assertEqual(
+                window._search_result_description.set.call_args_list,
+                [call(""), call("Email")],
+            )
+            self.assertEqual(
+                window._search_result_username.set.call_args_list,
+                [call(""), call("fake-user")],
+            )
+            self.assertEqual(
+                window._search_result_password.set.call_args_list,
+                [call(""), call("fake-password")],
+            )
             error.assert_not_called()
             success.assert_called_once()
 

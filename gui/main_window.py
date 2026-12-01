@@ -20,6 +20,7 @@ class MainWindow(tk.Tk):
         self.title("Password Manager - Milestone 3")
         self.geometry("520x330")
         self.resizable(False, False)
+        self._search_window = None
         self._display_all_window = None
         self._display_all_table = None
         self._center_window()
@@ -88,7 +89,7 @@ class MainWindow(tk.Tk):
         self.description = tk.StringVar()
         self.entry_username = tk.StringVar()
         self.entry_password = tk.StringVar()
-        # Asterisks hide the password while it is typed or loaded by Search.
+        # Asterisks hide the password while it is typed.
         self._add_main_entry(frame, "Description:", self.description, 3)
         self._add_main_entry(frame, "Username:", self.entry_username, 4)
         self._add_main_entry(frame, "Password:", self.entry_password, 5, show="*")
@@ -103,7 +104,7 @@ class MainWindow(tk.Tk):
         ttk.Button(
             controls,
             text="Search",
-            command=self._search_password_entry,
+            command=self._open_search_window,
             state="normal",
         ).grid(column=1, row=0, padx=8)
         # Display All is enabled after login and opens a separate list window.
@@ -193,19 +194,106 @@ class MainWindow(tk.Tk):
 
         self._populate_display_all_table(entry_table, entries)
 
+    def _open_search_window(self):
+        """Open one Search window, or raise the existing one."""
+        search_window = getattr(self, "_search_window", None)
+        if search_window is not None and search_window.winfo_exists():
+            search_window.lift()
+            search_window.focus_set()
+            return
+
+        search_window = tk.Toplevel(self)
+        self._search_window = search_window
+        search_window.title("Search Password Entries")
+        search_window.geometry("500x390")
+        search_window.resizable(False, False)
+        search_window.transient(self)
+        search_window.protocol("WM_DELETE_WINDOW", self._close_search_window)
+
+        frame = ttk.Frame(search_window, padding=20)
+        frame.pack(expand=True, fill="both")
+        ttk.Label(frame, text="Search saved entries by description:").grid(
+            column=0, row=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+
+        self._search_description = tk.StringVar(master=search_window)
+        description_entry = ttk.Entry(
+            frame, textvariable=self._search_description, width=42
+        )
+        description_entry.grid(column=0, row=1, columnspan=2, sticky="ew")
+        description_entry.focus_set()
+
+        controls = ttk.Frame(frame)
+        controls.grid(column=0, row=2, columnspan=2, sticky="w", pady=12)
+        ttk.Button(
+            controls, text="Search", command=self._search_password_entry
+        ).grid(column=0, row=0, padx=(0, 8))
+        ttk.Button(
+            controls, text="Close", command=self._close_search_window
+        ).grid(column=1, row=0)
+
+        results = ttk.LabelFrame(frame, text="Matching Entry", padding=12)
+        results.grid(column=0, row=3, columnspan=2, sticky="ew")
+        self._search_result_description = tk.StringVar(master=search_window)
+        self._search_result_username = tk.StringVar(master=search_window)
+        self._search_result_password = tk.StringVar(master=search_window)
+        for row, label, variable, show in (
+            (0, "Description:", self._search_result_description, None),
+            (1, "Username:", self._search_result_username, None),
+            (2, "Password:", self._search_result_password, "*"),
+        ):
+            ttk.Label(results, text=label).grid(
+                column=0, row=row, sticky="e", padx=(0, 8), pady=6
+            )
+            ttk.Entry(
+                results,
+                textvariable=variable,
+                show=show,
+                state="readonly",
+                width=36,
+            ).grid(column=1, row=row, sticky="ew", pady=6)
+        results.columnconfigure(1, weight=1)
+        frame.columnconfigure(1, weight=1)
+
+    def _close_search_window(self):
+        """Close the Search window and clear its widget references."""
+        search_window = getattr(self, "_search_window", None)
+        if search_window is not None and search_window.winfo_exists():
+            search_window.destroy()
+        self._search_window = None
+        self._search_description = None
+        self._search_result_description = None
+        self._search_result_username = None
+        self._search_result_password = None
+
+    def _clear_search_results(self):
+        """Clear any previous credentials before attempting another search."""
+        for name in (
+            "_search_result_description",
+            "_search_result_username",
+            "_search_result_password",
+        ):
+            variable = getattr(self, name, None)
+            if variable is not None:
+                variable.set("")
+
     # PRESENTATION NOTE: This function searches for an entry using its description.
-    # It loads the saved entries, finds a matching description, and fills in the username and password fields.
+    # It loads the saved entries, finds a matching description, and fills in the Search window's username and password fields.
     # It reports blank searches, missing entries, and storage problems without crashing the application.
     def _search_password_entry(self):
-        """Find credentials by description and put them into the existing fields."""
-        description = self.description.get()
+        """Find credentials by description and show them in the Search window."""
+        description = self._search_description.get()
+        self._clear_search_results()
+        search_window = getattr(self, "_search_window", None)
+        if search_window is None:
+            search_window = self
 
         # A description is required because it tells the app which entry to find.
         if not description.strip():
             messagebox.showerror(
                 "Missing Description",
                 "Please enter a description before searching.",
-                parent=self,
+                parent=search_window,
             )
             return
 
@@ -215,20 +303,20 @@ class MainWindow(tk.Tk):
             entry = storage.find_entry(description)
         except PasswordEntryStorageError as error:
             # A damaged or unreadable file should produce a clear message, not a crash.
-            messagebox.showerror("Storage Error", str(error), parent=self)
+            messagebox.showerror("Storage Error", str(error), parent=search_window)
             return
 
         if entry is None:
             messagebox.showinfo(
                 "Entry Not Found",
                 "No saved entry matches that description.",
-                parent=self,
+                parent=search_window,
             )
             return
 
-        # The existing password field stays masked because its Entry widget uses show="*".
-        self.entry_username.set(entry.username)
-        self.entry_password.set(entry.password)
+        self._search_result_description.set(entry.description)
+        self._search_result_username.set(entry.username)
+        self._search_result_password.set(entry.password)
 
     # PRESENTATION NOTE: This function shows every saved entry in a separate window.
     # It sorts descriptions alphabetically and displays the description and username with a masked password.

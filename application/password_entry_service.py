@@ -85,6 +85,32 @@ class PasswordEntryStorage:
                 return entry
         return None
 
+    def delete_entry(self, description: str) -> bool:
+        """Delete one matching entry through the validated atomic save path."""
+        existing_entries, is_legacy = self._read_existing_entries()
+        description_key = description.strip().casefold()
+        matching_entry = next(
+            (
+                entry
+                for entry in existing_entries
+                if entry.description.strip().casefold() == description_key
+            ),
+            None,
+        )
+        if matching_entry is None:
+            self.entries = existing_entries
+            return False
+
+        remaining_entries = [
+            entry for entry in existing_entries if entry != matching_entry
+        ]
+        self.entries = existing_entries
+        if is_legacy:
+            # Migrate every validated legacy record before applying deletion.
+            self.save_entries(existing_entries)
+        self.save_entries(remaining_entries)
+        return True
+
 # PRESENTATION NOTE: This function saves password entries in JSON so they remain after the app closes.
 # It validates the entries, writes a temporary file, and replaces the saved file only after the write succeeds.
 # This reduces the chance that a failed save will leave the user's data partly written.

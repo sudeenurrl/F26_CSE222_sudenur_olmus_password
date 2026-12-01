@@ -252,6 +252,121 @@ class PasswordEntryStorageTests(unittest.TestCase):
 
         self.assertIsNone(storage.find_entry("Missing"))
 
+    def test_delete_entry_uses_case_insensitive_description_and_persists(self):
+        entries = [
+            PasswordEntry("Email", "fictional-user", "fictional-password"),
+            PasswordEntry("Forum", "another-fictional-user", "another-fictional-password"),
+        ]
+        PasswordEntryStorage(self.entries_file).save_entries(entries)
+        storage = PasswordEntryStorage(self.entries_file)
+
+        self.assertTrue(storage.delete_entry("  email "))
+
+        restarted_storage = PasswordEntryStorage(self.entries_file)
+        self.assertEqual(
+            restarted_storage.entries,
+            [PasswordEntry("Forum", "another-fictional-user", "another-fictional-password")],
+        )
+        saved_document = json.loads(self.entries_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved_document["format"], "cse222-password-entries")
+        self.assertNotIn("fictional-password", self.entries_file.read_text(encoding="utf-8"))
+
+    def test_delete_missing_entry_does_not_change_storage(self):
+        entries = [PasswordEntry("Email", "fictional-user", "fictional-password")]
+        PasswordEntryStorage(self.entries_file).save_entries(entries)
+        original_data = self.entries_file.read_bytes()
+
+        self.assertFalse(PasswordEntryStorage(self.entries_file).delete_entry("Missing"))
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertEqual(PasswordEntryStorage(self.entries_file).entries, entries)
+
+    def test_failed_delete_write_preserves_existing_encrypted_records(self):
+        entries = [
+            PasswordEntry("Email", "fictional-user", "fictional-password"),
+            PasswordEntry("Forum", "another-fictional-user", "another-fictional-password"),
+        ]
+        PasswordEntryStorage(self.entries_file).save_entries(entries)
+        original_data = self.entries_file.read_bytes()
+
+        with patch.object(password_entry_service.os, "replace", side_effect=OSError):
+            with self.assertRaises(PasswordEntryStorageError):
+                PasswordEntryStorage(self.entries_file).delete_entry("Email")
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertEqual(PasswordEntryStorage(self.entries_file).entries, entries)
+        self.assertEqual(list(self.entries_file.parent.glob("*.tmp")), [])
+
+    def test_delete_legacy_record_migrates_all_records_before_deleting(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            },
+            {
+                "description": "Forum",
+                "username": "another-fictional-user",
+                "password": "another-fictional-password",
+            },
+        ]
+        self.entries_file.write_text(json.dumps(legacy_entries), encoding="utf-8")
+
+        self.assertTrue(PasswordEntryStorage(self.entries_file).delete_entry("Email"))
+
+        restarted_storage = PasswordEntryStorage(self.entries_file)
+        self.assertEqual(
+            restarted_storage.entries,
+            [PasswordEntry("Forum", "another-fictional-user", "another-fictional-password")],
+        )
+        self.assertEqual(
+            json.loads(self.entries_file.read_text(encoding="utf-8"))["format"],
+            "cse222-password-entries",
+        )
+
+    def test_failed_legacy_delete_keeps_all_records_in_encrypted_storage(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            },
+            {
+                "description": "Forum",
+                "username": "another-fictional-user",
+                "password": "another-fictional-password",
+            },
+        ]
+        self.entries_file.write_text(json.dumps(legacy_entries), encoding="utf-8")
+        real_replace = os.replace
+        replace_calls = 0
+
+        def fail_second_replace(source, destination):
+            nonlocal replace_calls
+            replace_calls += 1
+            if replace_calls == 2:
+                raise OSError("simulated delete write failure")
+            real_replace(source, destination)
+
+        with patch.object(
+            password_entry_service.os, "replace", side_effect=fail_second_replace
+        ):
+            with self.assertRaises(PasswordEntryStorageError):
+                PasswordEntryStorage(self.entries_file).delete_entry("Email")
+
+        self.assertEqual(replace_calls, 2)
+        self.assertEqual(
+            PasswordEntryStorage(self.entries_file).entries,
+            [
+                PasswordEntry("Email", "fictional-user", "fictional-password"),
+                PasswordEntry("Forum", "another-fictional-user", "another-fictional-password"),
+            ],
+        )
+        self.assertEqual(
+            json.loads(self.entries_file.read_text(encoding="utf-8"))["format"],
+            "cse222-password-entries",
+        )
+
     def test_malformed_json_is_reported_without_overwriting_file(self):
         original_data = b"{"
         self.entries_file.write_bytes(original_data)

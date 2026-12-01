@@ -21,6 +21,8 @@ class MainWindow(tk.Tk):
         self.geometry("520x330")
         self.resizable(False, False)
         self._search_window = None
+        self._search_delete_button = None
+        self._search_selected_description = None
         self._display_all_window = None
         self._display_all_table = None
         self._center_window()
@@ -235,6 +237,13 @@ class MainWindow(tk.Tk):
         ttk.Button(
             controls, text="Close", command=self._close_search_window
         ).grid(column=1, row=0)
+        self._search_delete_button = ttk.Button(
+            controls,
+            text="Delete",
+            command=self._delete_search_entry,
+            state="disabled",
+        )
+        self._search_delete_button.grid(column=2, row=0, padx=(8, 0))
 
         results = ttk.LabelFrame(frame, text="Matching Entry", padding=12)
         results.grid(column=0, row=3, columnspan=2, sticky="ew")
@@ -269,6 +278,8 @@ class MainWindow(tk.Tk):
         self._search_result_description = None
         self._search_result_username = None
         self._search_result_password = None
+        self._search_delete_button = None
+        self._search_selected_description = None
 
     def _clear_search_results(self):
         """Clear any previous credentials before attempting another search."""
@@ -280,6 +291,49 @@ class MainWindow(tk.Tk):
             variable = getattr(self, name, None)
             if variable is not None:
                 variable.set("")
+        self._search_selected_description = None
+        delete_button = getattr(self, "_search_delete_button", None)
+        if delete_button is not None:
+            delete_button.configure(state="disabled")
+
+    def _delete_search_entry(self):
+        """Confirm and permanently remove the currently selected password entry."""
+        description = getattr(self, "_search_selected_description", None)
+        if description is None:
+            return
+
+        search_window = getattr(self, "_search_window", None)
+        if search_window is None:
+            search_window = self
+        confirmed = messagebox.askyesno(
+            "Confirm Deletion",
+            f"Are you sure you want to permanently delete '{description}'?",
+            parent=search_window,
+        )
+        if not confirmed:
+            return
+
+        try:
+            deleted = PasswordEntryStorage().delete_entry(description)
+        except PasswordEntryStorageError as error:
+            messagebox.showerror("Storage Error", str(error), parent=search_window)
+            return
+
+        if not deleted:
+            self._clear_search_results()
+            messagebox.showinfo(
+                "Entry Not Found",
+                "That password entry no longer exists.",
+                parent=search_window,
+            )
+            return
+
+        self._clear_search_results()
+        messagebox.showinfo(
+            "Entry Deleted",
+            "The password entry was deleted successfully.",
+            parent=search_window,
+        )
 
     # PRESENTATION NOTE: This function searches for an entry using its description.
     # It loads the saved entries, finds a matching description, and fills in the Search window's username and password fields.
@@ -321,6 +375,8 @@ class MainWindow(tk.Tk):
         self._search_result_description.set(entry.description)
         self._search_result_username.set(entry.username)
         self._search_result_password.set(entry.password)
+        self._search_selected_description = entry.description
+        self._search_delete_button.configure(state="normal")
 
     # PRESENTATION NOTE: This function shows every saved entry in a separate window.
     # It sorts descriptions alphabetically and displays the description and username with a masked password.

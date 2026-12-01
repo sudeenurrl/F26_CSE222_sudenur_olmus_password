@@ -67,6 +67,8 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             _search_result_description=Mock(),
             _search_result_username=Mock(),
             _search_result_password=Mock(),
+            _search_delete_button=Mock(),
+            _search_selected_description=None,
             _display_all_window=None,
             _display_all_table=None,
         )
@@ -83,6 +85,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         )
         window._close_search_window = MethodType(
             MainWindow._close_search_window, window
+        )
+        window._delete_search_entry = MethodType(
+            MainWindow._delete_search_entry, window
         )
         return window
 
@@ -311,6 +316,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         window._search_result_description.set.assert_called_once_with("")
         window._search_result_username.set.assert_called_once_with("")
         window._search_result_password.set.assert_called_once_with("")
+        window._search_delete_button.configure.assert_called_once_with(
+            state="disabled"
+        )
         info.assert_not_called()
 
     def test_search_with_no_match_shows_helpful_message(self):
@@ -326,6 +334,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         window._search_result_description.set.assert_called_once_with("")
         window._search_result_username.set.assert_called_once_with("")
         window._search_result_password.set.assert_called_once_with("")
+        window._search_delete_button.configure.assert_called_once_with(
+            state="disabled"
+        )
         error.assert_not_called()
         self.assertEqual(info.call_args.args[0], "Entry Not Found")
 
@@ -352,7 +363,139 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         window._search_result_description.set.assert_called_once_with("")
         window._search_result_username.set.assert_called_once_with("")
         window._search_result_password.set.assert_called_once_with("")
+        window._search_delete_button.configure.assert_called_once_with(
+            state="disabled"
+        )
         info.assert_not_called()
+
+    def test_search_success_enables_delete_for_the_matching_entry(self):
+        window = self.make_window(description=" email ")
+        entry = PasswordEntry("Email", "fictional-user", "fictional-password")
+        storage = SimpleNamespace(find_entry=Mock(return_value=entry))
+
+        with patch("gui.main_window.PasswordEntryStorage", return_value=storage):
+            MainWindow._search_password_entry(window)
+
+        self.assertEqual(window._search_selected_description, "Email")
+        self.assertEqual(
+            window._search_delete_button.configure.call_args_list,
+            [call(state="disabled"), call(state="normal")],
+        )
+
+    def test_delete_without_a_selected_match_does_not_prompt(self):
+        window = self.make_window()
+
+        with patch("gui.main_window.messagebox.askyesno") as confirm, patch(
+            "gui.main_window.PasswordEntryStorage"
+        ) as storage_class:
+            MainWindow._delete_search_entry(window)
+
+        confirm.assert_not_called()
+        storage_class.assert_not_called()
+
+    def test_cancelled_deletion_does_not_change_storage_or_results(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=False
+        ) as confirm, patch(
+            "gui.main_window.PasswordEntryStorage"
+        ) as storage_class, patch(
+            "gui.main_window.messagebox.showinfo"
+        ) as success:
+            MainWindow._delete_search_entry(window)
+
+        confirm.assert_called_once_with(
+            "Confirm Deletion",
+            "Are you sure you want to permanently delete 'Email'?",
+            parent=window._search_window,
+        )
+        storage_class.assert_not_called()
+        window._search_selected_description = "Email"
+        window._search_result_description.set.assert_not_called()
+        window._search_delete_button.configure.assert_not_called()
+        success.assert_not_called()
+
+    def test_confirmed_deletion_clears_search_and_reports_success(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        storage = SimpleNamespace(delete_entry=Mock(return_value=True))
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ) as confirm, patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showinfo") as success:
+            MainWindow._delete_search_entry(window)
+
+        storage.delete_entry.assert_called_once_with("Email")
+        self.assertEqual(
+            confirm.call_args.args[1],
+            "Are you sure you want to permanently delete 'Email'?",
+        )
+        self.assertNotIn("fictional-password", confirm.call_args.args[1])
+        self.assertIsNone(window._search_selected_description)
+        window._search_result_description.set.assert_called_once_with("")
+        window._search_result_username.set.assert_called_once_with("")
+        window._search_result_password.set.assert_called_once_with("")
+        window._search_delete_button.configure.assert_called_once_with(
+            state="disabled"
+        )
+        success.assert_called_once_with(
+            "Entry Deleted",
+            "The password entry was deleted successfully.",
+            parent=window._search_window,
+        )
+
+    def test_confirmed_deletion_handles_record_removed_elsewhere(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        storage = SimpleNamespace(delete_entry=Mock(return_value=False))
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ), patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showinfo") as info:
+            MainWindow._delete_search_entry(window)
+
+        storage.delete_entry.assert_called_once_with("Email")
+        self.assertIsNone(window._search_selected_description)
+        info.assert_called_once_with(
+            "Entry Not Found",
+            "That password entry no longer exists.",
+            parent=window._search_window,
+        )
+
+    def test_deletion_storage_error_keeps_selection_and_reports_error(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        storage = SimpleNamespace(
+            delete_entry=Mock(
+                side_effect=PasswordEntryStorageError(
+                    "Password entries could not be saved."
+                )
+            )
+        )
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ), patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showerror") as error, patch(
+            "gui.main_window.messagebox.showinfo"
+        ) as success:
+            MainWindow._delete_search_entry(window)
+
+        error.assert_called_once_with(
+            "Storage Error",
+            "Password entries could not be saved.",
+            parent=window._search_window,
+        )
+        self.assertEqual(window._search_selected_description, "Email")
+        window._search_delete_button.configure.assert_not_called()
+        success.assert_not_called()
 
     def test_search_window_masks_password_and_provides_search_and_close_controls(self):
         window = self.make_window()
@@ -385,6 +528,11 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         self.assertIn("Search Password Entries", window._search_window.title.call_args.args)
         self.assertIn("Search", [options["text"] for _, options in buttons])
         self.assertIn("Close", [options["text"] for _, options in buttons])
+        delete_options = [
+            options for _, options in buttons if options["text"] == "Delete"
+        ]
+        self.assertEqual(len(delete_options), 1)
+        self.assertEqual(delete_options[0]["state"], "disabled")
         entry_widgets[0][2].focus_set.assert_called_once_with()
         password_options = [
             options

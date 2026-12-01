@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from application import password_entry_service
+from application.password_entry_crypto import PasswordEntryCryptoError
 from application.password_entry_service import (
     PasswordEntry,
     PasswordEntryStorage,
@@ -106,7 +107,7 @@ class PasswordEntryStorageTests(unittest.TestCase):
         ):
             PasswordEntryStorage(self.entries_file)
 
-    def test_legacy_plaintext_entries_can_be_read_but_not_overwritten(self):
+    def test_legacy_records_migrate_on_explicit_save_and_survive_restart(self):
         legacy_entries = [
             {
                 "description": "Email",
@@ -118,12 +119,111 @@ class PasswordEntryStorageTests(unittest.TestCase):
         self.entries_file.write_bytes(original_data)
 
         storage = PasswordEntryStorage(self.entries_file)
-        self.assertEqual(
-            storage.entries,
-            [PasswordEntry("Email", "fictional-user", "fictional-password")],
+        # Loading remains read-only; migration occurs only after an explicit save.
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        additional_entry = PasswordEntry(
+            "Forum", "another-fictional-user", "another-fictional-password"
         )
-        with self.assertRaisesRegex(PasswordEntryStorageError, "Legacy plaintext"):
-            storage.save_entries(storage.entries)
+        migrated_entries = storage.entries + [additional_entry]
+        storage.save_entries(migrated_entries)
+
+        encrypted_document = json.loads(
+            self.entries_file.read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            encrypted_document["format"], "cse222-password-entries"
+        )
+        serialized_document = json.dumps(encrypted_document)
+        for value in ("Email", "fictional-user", "fictional-password"):
+            self.assertNotIn(value, serialized_document)
+
+        restarted_storage = PasswordEntryStorage(self.entries_file)
+        self.assertEqual(
+            restarted_storage.entries,
+            [
+                PasswordEntry("Email", "fictional-user", "fictional-password"),
+                additional_entry,
+            ],
+        )
+
+    def test_failed_migration_replacement_preserves_original_records(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            }
+        ]
+        original_data = json.dumps(legacy_entries).encode("utf-8")
+        self.entries_file.write_bytes(original_data)
+        storage = PasswordEntryStorage(self.entries_file)
+
+        with patch.object(password_entry_service.os, "replace", side_effect=OSError):
+            with self.assertRaises(PasswordEntryStorageError):
+                storage.save_entries(storage.entries)
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertEqual(list(self.entries_file.parent.glob("*.tmp")), [])
+
+    def test_encryption_failure_preserves_legacy_file(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            }
+        ]
+        original_data = json.dumps(legacy_entries).encode("utf-8")
+        self.entries_file.write_bytes(original_data)
+        storage = PasswordEntryStorage(self.entries_file)
+
+        with patch.object(
+            password_entry_service,
+            "encrypt_entries",
+            side_effect=PasswordEntryCryptoError("encryption failed"),
+        ):
+            with self.assertRaisesRegex(PasswordEntryStorageError, "encryption failed"):
+                storage.save_entries(storage.entries)
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertEqual(list(self.entries_file.parent.glob("*.tmp")), [])
+
+    def test_migration_rejects_dropping_existing_legacy_records(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            },
+            {
+                "description": "Forum",
+                "username": "another-fictional-user",
+                "password": "another-fictional-password",
+            },
+        ]
+        original_data = json.dumps(legacy_entries).encode("utf-8")
+        self.entries_file.write_bytes(original_data)
+        storage = PasswordEntryStorage(self.entries_file)
+
+        with self.assertRaisesRegex(PasswordEntryStorageError, "must be retained"):
+            storage.save_entries(storage.entries[:1])
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertFalse(self.key_file.exists())
+
+    def test_corrupted_legacy_records_are_not_migrated(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "",
+                "password": "fictional-password",
+            }
+        ]
+        original_data = json.dumps(legacy_entries).encode("utf-8")
+        self.entries_file.write_bytes(original_data)
+
+        with self.assertRaises(PasswordEntryStorageError):
+            PasswordEntryStorage(self.entries_file)
 
         self.assertEqual(self.entries_file.read_bytes(), original_data)
         self.assertFalse(self.key_file.exists())

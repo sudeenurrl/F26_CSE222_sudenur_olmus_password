@@ -106,20 +106,29 @@ class PasswordEntryStorage:
         if len(validated_entries) != len(entries_to_save):
             raise PasswordEntryStorageError("Password entries have an invalid format.")
 
-        # Refuse to replace existing or legacy data unless it can be read safely.
-        self._read_existing_entries()
+        # Refuse to replace existing data unless it can be read safely.
+        existing_entries, is_legacy = self._read_existing_entries()
+        if is_legacy and any(
+            entry not in validated_entries for entry in existing_entries
+        ):
+            raise PasswordEntryStorageError(
+                "All existing legacy password entries must be retained during migration."
+            )
         key = self._get_key(create=True)
-        encrypted_document = encrypt_entries(
-            [
-                {
-                    "description": entry.description,
-                    "username": entry.username,
-                    "password": entry.password,
-                }
-                for entry in validated_entries
-            ],
-            key,
-        )
+        try:
+            encrypted_document = encrypt_entries(
+                [
+                    {
+                        "description": entry.description,
+                        "username": entry.username,
+                        "password": entry.password,
+                    }
+                    for entry in validated_entries
+                ],
+                key,
+            )
+        except PasswordEntryCryptoError as error:
+            raise PasswordEntryStorageError(str(error)) from error
 
         temporary_file = None
         try:
@@ -139,7 +148,8 @@ class PasswordEntryStorage:
                     entries_file,
                     indent=2,
                 )
-            # Replace the file only after the complete JSON has been written successfully.
+            self._verify_encrypted_file(temporary_file, key, validated_entries)
+            # Replace only after the complete encrypted file has been verified.
             os.replace(temporary_file, self.file_path)
         except (OSError, UnicodeError) as error:
             raise PasswordEntryStorageError(
@@ -154,33 +164,64 @@ class PasswordEntryStorage:
 
         self.entries = validated_entries
 
-    def _read_existing_entries(self) -> list[PasswordEntry]:
-        """Check existing data before saving and reject unsafe legacy overwrites."""
+    def _read_existing_entries(self) -> tuple[list[PasswordEntry], bool]:
+        """Read and validate existing entries, identifying legacy plaintext data."""
         try:
             with self.file_path.open("r", encoding="utf-8") as entries_file:
                 saved_entries = json.load(entries_file)
         except FileNotFoundError:
-            return []
+            return [], False
         except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise PasswordEntryStorageError(
                 "Existing password-entry data could not be read safely."
             ) from error
         if isinstance(saved_entries, list):
-            raise PasswordEntryStorageError(
-                "Legacy plaintext password entries cannot be overwritten until safe migration is supported."
-            )
+            return self._validate_entries(saved_entries), True
         if isinstance(saved_entries, dict) and saved_entries.get("format") == FORMAT_NAME:
-            return self._decrypt_entries(saved_entries)
-        return self._validate_entries(saved_entries)
+            return self._decrypt_entries(saved_entries), False
+        return self._validate_entries(saved_entries), False
 
     def _decrypt_entries(self, document: dict[str, object]) -> list[PasswordEntry]:
         """Authenticate and decrypt a versioned password-entry document."""
         key = self._get_key()
+        return self._decrypt_document(document, key)
+
+    @classmethod
+    def _decrypt_document(
+        cls, document: dict[str, object], key: bytes
+    ) -> list[PasswordEntry]:
+        """Authenticate, decrypt, and validate an encrypted document."""
         try:
             decrypted_entries = decrypt_entries(document, key)
         except PasswordEntryCryptoError as error:
             raise PasswordEntryStorageError(str(error)) from error
-        return self._validate_entries(decrypted_entries)
+        return cls._validate_entries(decrypted_entries)
+
+    @classmethod
+    def _verify_encrypted_file(
+        cls,
+        file_path: Path,
+        key: bytes,
+        expected_entries: list[PasswordEntry],
+    ) -> None:
+        """Read back a temporary encrypted file and confirm its full contents."""
+        try:
+            with file_path.open("r", encoding="utf-8") as entries_file:
+                document = json.load(entries_file)
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise PasswordEntryStorageError(
+                "Encrypted password entries could not be verified."
+            ) from error
+
+        if not isinstance(document, dict):
+            raise PasswordEntryStorageError(
+                "Encrypted password entries could not be verified."
+            )
+        verified_entries = cls._decrypt_document(document, key)
+        if verified_entries != expected_entries:
+            raise PasswordEntryStorageError(
+                "Encrypted password entries could not be verified."
+            )
 
     def _get_key(self, create: bool = False) -> bytes:
         """Load the local key, creating it only when saving new encrypted data."""

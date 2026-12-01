@@ -209,6 +209,10 @@ class MainWindow(tk.Tk):
         search_window.resizable(False, False)
         search_window.transient(self)
         search_window.protocol("WM_DELETE_WINDOW", self._close_search_window)
+        search_window.bind(
+            "<Return>", lambda _event: self._search_password_entry()
+        )
+        search_window.bind("<Escape>", lambda _event: self._close_search_window())
 
         frame = ttk.Frame(search_window, padding=20)
         frame.pack(expand=True, fill="both")

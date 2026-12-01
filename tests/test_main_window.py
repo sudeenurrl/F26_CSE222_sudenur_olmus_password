@@ -385,6 +385,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         self.assertIn("Search Password Entries", window._search_window.title.call_args.args)
         self.assertIn("Search", [options["text"] for _, options in buttons])
         self.assertIn("Close", [options["text"] for _, options in buttons])
+        entry_widgets[0][2].focus_set.assert_called_once_with()
         password_options = [
             options
             for _, options, _ in entry_widgets
@@ -392,6 +393,36 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         ]
         self.assertEqual(len(password_options), 1)
         self.assertEqual(password_options[0]["state"], "readonly")
+
+    def test_enter_searches_and_escape_closes_the_search_window(self):
+        window = self.make_window()
+        window._search_window = None
+        window._search_password_entry = Mock()
+        window._close_search_window = Mock()
+
+        def make_string_var(**kwargs):
+            return Mock(master=kwargs["master"])
+
+        def make_entry(_parent, **_kwargs):
+            return Mock()
+
+        with patch("gui.main_window.tk.Toplevel") as toplevel, patch(
+            "gui.main_window.tk.StringVar", side_effect=make_string_var
+        ), patch("gui.main_window.ttk.Frame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Label", return_value=Mock()
+        ), patch("gui.main_window.ttk.LabelFrame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Entry", side_effect=make_entry
+        ), patch("gui.main_window.ttk.Button", return_value=Mock()):
+            MainWindow._open_search_window(window)
+
+        bindings = {
+            binding.args[0]: binding.args[1]
+            for binding in window._search_window.bind.call_args_list
+        }
+        bindings["<Return>"](Mock())
+        window._search_password_entry.assert_called_once_with()
+        bindings["<Escape>"](Mock())
+        window._close_search_window.assert_called_once_with()
 
     def test_opening_search_again_raises_the_existing_window(self):
         window = self.make_window()

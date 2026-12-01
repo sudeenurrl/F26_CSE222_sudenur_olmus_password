@@ -18,4 +18,5 @@ venv/
 
 # Local password-entry data
 /data/password_entries.json
+/data/password_entries.key
 /data/password_entries-*.tmp

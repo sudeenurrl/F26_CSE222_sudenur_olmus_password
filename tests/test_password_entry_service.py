@@ -1,6 +1,7 @@
 """Tests for local password-entry storage using temporary files and fake values."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,7 @@ class PasswordEntryStorageTests(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.entries_file = Path(self.temporary_directory.name) / "entries.json"
+        self.key_file = Path(self.temporary_directory.name) / "password_entries.key"
 
     def tearDown(self):
         self.temporary_directory.cleanup()
@@ -35,9 +37,101 @@ class PasswordEntryStorageTests(unittest.TestCase):
 
         self.assertEqual(restarted_storage.entries, entries)
         saved_json = json.loads(self.entries_file.read_text(encoding="utf-8"))
-        self.assertEqual(
-            [entry["description"] for entry in saved_json], ["Email", "Forum"]
+        self.assertEqual(saved_json["format"], "cse222-password-entries")
+        self.assertEqual(len(self.key_file.read_bytes()), 32)
+        for value in ("Email", "fake-user", "fake-password"):
+            self.assertNotIn(value, self.entries_file.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions are required")
+    def test_generated_key_has_restricted_permissions(self):
+        storage = PasswordEntryStorage(self.entries_file)
+        storage.save_entries([PasswordEntry("Email", "fake-user", "fake-password")])
+
+        self.assertEqual(self.key_file.stat().st_mode & 0o777, 0o600)
+
+    def test_injected_key_round_trips_without_writing_a_key_file(self):
+        injected_key = bytes(range(32))
+        entries = [PasswordEntry("Email", "fake-user", "fake-password")]
+
+        PasswordEntryStorage(self.entries_file, key=injected_key).save_entries(entries)
+        restarted_storage = PasswordEntryStorage(self.entries_file, key=injected_key)
+
+        self.assertEqual(restarted_storage.entries, entries)
+        self.assertFalse(self.key_file.exists())
+
+    def test_missing_encryption_key_is_not_regenerated(self):
+        PasswordEntryStorage(self.entries_file).save_entries(
+            [PasswordEntry("Email", "fake-user", "fake-password")]
         )
+        self.key_file.unlink()
+
+        with self.assertRaisesRegex(PasswordEntryStorageError, "key is missing"):
+            PasswordEntryStorage(self.entries_file)
+
+        self.assertFalse(self.key_file.exists())
+
+    def test_incorrect_key_is_reported(self):
+        PasswordEntryStorage(self.entries_file).save_entries(
+            [PasswordEntry("Email", "fake-user", "fake-password")]
+        )
+
+        with self.assertRaisesRegex(
+            PasswordEntryStorageError, "could not be authenticated"
+        ):
+            PasswordEntryStorage(self.entries_file, key=bytes(reversed(range(32))))
+
+    def test_tampered_ciphertext_is_reported(self):
+        PasswordEntryStorage(self.entries_file).save_entries(
+            [PasswordEntry("Email", "fake-user", "fake-password")]
+        )
+        saved_json = json.loads(self.entries_file.read_text(encoding="utf-8"))
+        saved_json["entries"][0]["password"] = "AAAA"
+        self.entries_file.write_text(json.dumps(saved_json), encoding="utf-8")
+
+        with self.assertRaisesRegex(
+            PasswordEntryStorageError, "could not be authenticated"
+        ):
+            PasswordEntryStorage(self.entries_file)
+
+    def test_corrupted_ciphertext_encoding_is_reported(self):
+        PasswordEntryStorage(self.entries_file).save_entries(
+            [PasswordEntry("Email", "fake-user", "fake-password")]
+        )
+        saved_json = json.loads(self.entries_file.read_text(encoding="utf-8"))
+        saved_json["entries"][0]["password"] = "not valid base64!"
+        self.entries_file.write_text(json.dumps(saved_json), encoding="utf-8")
+
+        with self.assertRaisesRegex(
+            PasswordEntryStorageError, "could not be authenticated"
+        ):
+            PasswordEntryStorage(self.entries_file)
+
+    def test_legacy_plaintext_entries_can_be_read_but_not_overwritten(self):
+        legacy_entries = [
+            {
+                "description": "Email",
+                "username": "fictional-user",
+                "password": "fictional-password",
+            }
+        ]
+        original_data = json.dumps(legacy_entries).encode("utf-8")
+        self.entries_file.write_bytes(original_data)
+
+        storage = PasswordEntryStorage(self.entries_file)
+        self.assertEqual(
+            storage.entries,
+            [PasswordEntry("Email", "fictional-user", "fictional-password")],
+        )
+        with self.assertRaisesRegex(PasswordEntryStorageError, "Legacy plaintext"):
+            storage.save_entries(storage.entries)
+
+        self.assertEqual(self.entries_file.read_bytes(), original_data)
+        self.assertFalse(self.key_file.exists())
+
+    def test_missing_entries_file_does_not_create_key(self):
+        PasswordEntryStorage(self.entries_file)
+
+        self.assertFalse(self.key_file.exists())
 
     def test_missing_file_starts_with_empty_entries(self):
         storage = PasswordEntryStorage(self.entries_file)

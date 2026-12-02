@@ -12,6 +12,7 @@ from application.password_entry_service import (
 )
 from gui.account_gui import AccountGUI
 from gui.login_gui import LoginGUI
+from gui.security_advisor_gui import SecurityAdvisorGUI
 
 
 PASSWORD_MANAGER_LOGO = (
@@ -34,6 +35,7 @@ class MainWindow(tk.Tk):
         self._search_selected_description = None
         self._display_all_window = None
         self._display_all_table = None
+        self._security_advisor_window = None
         self._center_window()
         self.show_start_screen()
 
@@ -44,6 +46,7 @@ class MainWindow(tk.Tk):
 
     def show_start_screen(self):
         """Display Create Account, Login, and Cancel controls."""
+        self._close_security_advisor()
         self._clear_window()
         self.geometry("520x330")
         frame = ttk.Frame(self, padding=32)
@@ -138,10 +141,46 @@ class MainWindow(tk.Tk):
             command=self._display_all_password_entries,
             state="normal",
         ).grid(column=2, row=0, padx=8)
+        ttk.Button(
+            controls,
+            text="AI Security Advisor",
+            command=self._open_security_advisor,
+        ).grid(column=3, row=0, padx=8)
         ttk.Button(controls, text="Log Out", command=self.show_start_screen).grid(
-            column=3, row=0, padx=8
+            column=4, row=0, padx=8
         )
         frame.columnconfigure(1, weight=1)
+
+    def _open_security_advisor(self):
+        """Raise the current advisor or open one dashboard window."""
+        advisor = self._security_advisor_window
+        if advisor is not None:
+            try:
+                if advisor.winfo_exists():
+                    advisor.lift()
+                    return
+            except tk.TclError:
+                pass
+        self._security_advisor_window = SecurityAdvisorGUI(
+            self, on_close=self._security_advisor_closed
+        )
+
+    def _security_advisor_closed(self, advisor):
+        """Clear the stored window only when the closing instance is current."""
+        if self._security_advisor_window is advisor:
+            self._security_advisor_window = None
+
+    def _close_security_advisor(self):
+        """Close the advisor during logout, if it is currently open."""
+        advisor = getattr(self, "_security_advisor_window", None)
+        self._security_advisor_window = None
+        if advisor is None:
+            return
+        try:
+            if advisor.winfo_exists():
+                advisor.close()
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _load_password_manager_logo():

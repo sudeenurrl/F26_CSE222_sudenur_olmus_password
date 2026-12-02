@@ -30,6 +30,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             _open_search_window=Mock(),
             _search_password_entry=Mock(),
             _display_all_password_entries=Mock(),
+            _open_security_advisor=Mock(),
             _load_password_manager_logo=Mock(return_value=None),
             show_start_screen=Mock(),
         )
@@ -119,6 +120,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             _save_password_entry=Mock(),
             _open_search_window=Mock(),
             _display_all_password_entries=Mock(),
+            _open_security_advisor=Mock(),
             _load_password_manager_logo=Mock(),
             show_start_screen=Mock(),
         )

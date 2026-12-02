@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from tkinter import TclError
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -396,6 +397,10 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
     def test_cancelled_deletion_does_not_change_storage_or_results(self):
         window = self.make_window()
         window._search_selected_description = "Email"
+        list_window = Mock()
+        tree = Mock()
+        window._display_all_window = list_window
+        window._display_all_table = tree
 
         with patch(
             "gui.main_window.messagebox.askyesno", return_value=False
@@ -415,12 +420,18 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         window._search_selected_description = "Email"
         window._search_result_description.set.assert_not_called()
         window._search_delete_button.configure.assert_not_called()
+        list_window.winfo_exists.assert_not_called()
+        tree.delete.assert_not_called()
+        tree.insert.assert_not_called()
         success.assert_not_called()
 
     def test_confirmed_deletion_clears_search_and_reports_success(self):
         window = self.make_window()
         window._search_selected_description = "Email"
-        storage = SimpleNamespace(delete_entry=Mock(return_value=True))
+        storage = SimpleNamespace(
+            entries=[],
+            delete_entry=Mock(return_value=True),
+        )
 
         with patch(
             "gui.main_window.messagebox.askyesno", return_value=True
@@ -448,9 +459,138 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             parent=window._search_window,
         )
 
+    def test_successful_deletion_refreshes_open_display_all_table(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        list_window = Mock()
+        list_window.winfo_exists.return_value = True
+        tree = Mock()
+        tree.get_children.return_value = ("email-row", "forum-row", "zeta-row")
+        window._display_all_window = list_window
+        window._display_all_table = tree
+        remaining_entries = [
+            PasswordEntry("zeta", "fictional-zeta-user", "fictional-zeta-password"),
+            PasswordEntry("Forum", "fictional-forum-user", "fictional-forum-password"),
+        ]
+        storage = SimpleNamespace(
+            entries=remaining_entries,
+            delete_entry=Mock(return_value=True),
+        )
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ), patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showinfo") as info, patch(
+            "gui.main_window.tk.Toplevel"
+        ) as toplevel:
+            MainWindow._delete_search_entry(window)
+
+        tree.delete.assert_called_once_with(
+            "email-row", "forum-row", "zeta-row"
+        )
+        self.assertEqual(
+            [call.kwargs["values"] for call in tree.insert.call_args_list],
+            [
+                ("Forum", "fictional-forum-user", "********"),
+                ("zeta", "fictional-zeta-user", "********"),
+            ],
+        )
+        self.assertNotIn(
+            "fictional-forum-password", repr(tree.insert.call_args_list)
+        )
+        info.assert_called_once_with(
+            "Entry Deleted",
+            "The password entry was deleted successfully.",
+            parent=window._search_window,
+        )
+        toplevel.assert_not_called()
+
+    def test_deleting_last_entry_refreshes_display_all_with_empty_state(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        list_window = Mock()
+        list_window.winfo_exists.return_value = True
+        tree = Mock()
+        tree.get_children.return_value = ("email-row",)
+        window._display_all_window = list_window
+        window._display_all_table = tree
+        storage = SimpleNamespace(
+            entries=[],
+            delete_entry=Mock(return_value=True),
+        )
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ), patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showinfo") as info:
+            MainWindow._delete_search_entry(window)
+
+        tree.delete.assert_called_once_with("email-row")
+        tree.insert.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in info.call_args_list],
+            ["No Saved Entries", "Entry Deleted"],
+        )
+        info.assert_any_call(
+            "No Saved Entries",
+            "There are no saved password entries to display.",
+            parent=list_window,
+        )
+
+    def test_deleting_while_display_all_is_closed_does_not_open_it(self):
+        window = self.make_window()
+        window._search_selected_description = "Email"
+        list_window = Mock()
+        list_window.winfo_exists.return_value = False
+        tree = Mock()
+        window._display_all_window = list_window
+        window._display_all_table = tree
+        storage = SimpleNamespace(
+            entries=[],
+            delete_entry=Mock(return_value=True),
+        )
+
+        with patch(
+            "gui.main_window.messagebox.askyesno", return_value=True
+        ), patch(
+            "gui.main_window.PasswordEntryStorage", return_value=storage
+        ), patch("gui.main_window.messagebox.showinfo") as info, patch(
+            "gui.main_window.tk.Toplevel"
+        ) as toplevel:
+            MainWindow._delete_search_entry(window)
+
+        self.assertIsNone(window._display_all_window)
+        self.assertIsNone(window._display_all_table)
+        tree.delete.assert_not_called()
+        tree.insert.assert_not_called()
+        toplevel.assert_not_called()
+        info.assert_called_once_with(
+            "Entry Deleted",
+            "The password entry was deleted successfully.",
+            parent=window._search_window,
+        )
+
+    def test_destroyed_display_all_window_is_handled_safely(self):
+        window = self.make_window()
+        list_window = Mock()
+        list_window.winfo_exists.side_effect = TclError("window destroyed")
+        window._display_all_window = list_window
+        window._display_all_table = Mock()
+
+        MainWindow._refresh_open_display_all_window(window, [])
+
+        self.assertIsNone(window._display_all_window)
+        self.assertIsNone(window._display_all_table)
+
     def test_confirmed_deletion_handles_record_removed_elsewhere(self):
         window = self.make_window()
         window._search_selected_description = "Email"
+        list_window = Mock()
+        tree = Mock()
+        window._display_all_window = list_window
+        window._display_all_table = tree
         storage = SimpleNamespace(delete_entry=Mock(return_value=False))
 
         with patch(
@@ -467,10 +607,17 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             "That password entry no longer exists.",
             parent=window._search_window,
         )
+        list_window.winfo_exists.assert_not_called()
+        tree.delete.assert_not_called()
+        tree.insert.assert_not_called()
 
     def test_deletion_storage_error_keeps_selection_and_reports_error(self):
         window = self.make_window()
         window._search_selected_description = "Email"
+        list_window = Mock()
+        tree = Mock()
+        window._display_all_window = list_window
+        window._display_all_table = tree
         storage = SimpleNamespace(
             delete_entry=Mock(
                 side_effect=PasswordEntryStorageError(
@@ -495,6 +642,9 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         )
         self.assertEqual(window._search_selected_description, "Email")
         window._search_delete_button.configure.assert_not_called()
+        list_window.winfo_exists.assert_not_called()
+        tree.delete.assert_not_called()
+        tree.insert.assert_not_called()
         success.assert_not_called()
 
     def test_search_window_masks_password_and_provides_search_and_close_controls(self):

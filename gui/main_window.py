@@ -189,12 +189,22 @@ class MainWindow(tk.Tk):
         entry_table = getattr(self, "_display_all_table", None)
         if list_window is None or entry_table is None:
             return
-        if not list_window.winfo_exists():
+        try:
+            window_exists = list_window.winfo_exists()
+        except tk.TclError:
+            window_exists = False
+        if not window_exists:
             self._display_all_window = None
             self._display_all_table = None
             return
 
         self._populate_display_all_table(entry_table, entries)
+        if not entries:
+            messagebox.showinfo(
+                "No Saved Entries",
+                "There are no saved password entries to display.",
+                parent=list_window,
+            )
 
     def _open_search_window(self):
         """Open one Search window, or raise the existing one."""
@@ -314,7 +324,8 @@ class MainWindow(tk.Tk):
             return
 
         try:
-            deleted = PasswordEntryStorage().delete_entry(description)
+            storage = PasswordEntryStorage()
+            deleted = storage.delete_entry(description)
         except PasswordEntryStorageError as error:
             messagebox.showerror("Storage Error", str(error), parent=search_window)
             return
@@ -328,6 +339,7 @@ class MainWindow(tk.Tk):
             )
             return
 
+        self._refresh_open_display_all_window(storage.entries)
         self._clear_search_results()
         messagebox.showinfo(
             "Entry Deleted",

@@ -1,5 +1,7 @@
 """Opening and post-login interfaces for Password Manager Milestone 3."""
 
+import logging
+from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -12,12 +14,19 @@ from gui.account_gui import AccountGUI
 from gui.login_gui import LoginGUI
 
 
+PASSWORD_MANAGER_LOGO = (
+    Path(__file__).resolve().parent.parent
+    / "assets"
+    / "password_manager_logo.png"
+)
+
+
 class MainWindow(tk.Tk):
     """Display the opening screen and switch to the main interface after login."""
 
     def __init__(self):
         super().__init__()
-        self.title("Password Manager - Milestone 3")
+        self.title("Password Manager")
         self.geometry("520x330")
         self.resizable(False, False)
         self._search_window = None
@@ -72,21 +81,34 @@ class MainWindow(tk.Tk):
     def show_main_interface(self, username):
         """Replace the opening screen after a successful account login."""
         self._clear_window()
-        self.geometry("600x420")
+        self.geometry("620x480")
         frame = ttk.Frame(self, padding=24)
         frame.pack(expand=True, fill="both")
 
+        self._password_manager_logo = self._load_password_manager_logo()
+        title_column = 0
+        if self._password_manager_logo is not None:
+            ttk.Label(frame, image=self._password_manager_logo).grid(
+                column=0,
+                row=0,
+                rowspan=2,
+                sticky="w",
+                padx=(0, 14),
+                pady=(0, 14),
+            )
+            title_column = 1
+
         ttk.Label(
             frame, text="Password Manager", font=("Arial", 20, "bold")
-        ).grid(column=0, row=0, columnspan=3, sticky="w")
+        ).grid(column=title_column, row=0, columnspan=3, sticky="w")
         ttk.Label(frame, text=f"Logged in as: {username}").grid(
-            column=0, row=1, columnspan=3, sticky="w", pady=(2, 18)
+            column=title_column, row=1, columnspan=3, sticky="w", pady=(2, 18)
         )
         ttk.Label(
             frame,
             text="Enter a description, username, and password. Description must be unique.",
             wraplength=520,
-        ).grid(column=0, row=2, columnspan=3, sticky="w", pady=(0, 12))
+        ).grid(column=0, row=2, columnspan=4, sticky="w", pady=(0, 12))
 
         self.description = tk.StringVar()
         self.entry_username = tk.StringVar()
@@ -120,6 +142,19 @@ class MainWindow(tk.Tk):
             column=3, row=0, padx=8
         )
         frame.columnconfigure(1, weight=1)
+
+    @staticmethod
+    def _load_password_manager_logo():
+        """Load the optional local logo, keeping the interface usable if unavailable."""
+        try:
+            return tk.PhotoImage(file=str(PASSWORD_MANAGER_LOGO))
+        except (OSError, tk.TclError) as error:
+            logging.getLogger(__name__).warning(
+                "Could not load Password Manager logo from %s: %s",
+                PASSWORD_MANAGER_LOGO,
+                error,
+            )
+            return None
 
     def _add_main_entry(self, frame, label, variable, row, show=None):
         """Create one consistently aligned field in the main interface."""

@@ -1,12 +1,15 @@
 """Tests for saving password entries from the main-window callback."""
 
+import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from tkinter import TclError
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from gui import main_window
 from application.password_entry_service import (
     PasswordEntry,
     PasswordEntryStorage,
@@ -27,6 +30,7 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
             _open_search_window=Mock(),
             _search_password_entry=Mock(),
             _display_all_password_entries=Mock(),
+            _load_password_manager_logo=Mock(return_value=None),
             show_start_screen=Mock(),
         )
         created_buttons = []
@@ -55,6 +59,107 @@ class MainWindowPasswordEntryTests(unittest.TestCase):
         self.assertIs(
             buttons_by_text["Display All"]["command"],
             window._display_all_password_entries,
+        )
+
+    def test_logo_asset_is_a_transparent_png_with_project_relative_path(self):
+        expected_path = (
+            Path(main_window.__file__).resolve().parent.parent
+            / "assets"
+            / "password_manager_logo.png"
+        )
+        self.assertEqual(main_window.PASSWORD_MANAGER_LOGO, expected_path)
+
+        png_data = expected_path.read_bytes()
+        self.assertEqual(png_data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", png_data[16:24]), (144, 144))
+        self.assertEqual(png_data[25], 6)
+        compressed_data = bytearray()
+        offset = 8
+        while offset < len(png_data):
+            chunk_length = struct.unpack(">I", png_data[offset : offset + 4])[0]
+            chunk_type = png_data[offset + 4 : offset + 8]
+            chunk_data = png_data[offset + 8 : offset + 8 + chunk_length]
+            if chunk_type == b"IDAT":
+                compressed_data.extend(chunk_data)
+            offset += chunk_length + 12
+        decoded_pixels = zlib.decompress(compressed_data)
+        self.assertEqual(decoded_pixels[4], 0)
+        self.assertEqual(decoded_pixels[1 + 20 * (1 + 144 * 4) + 72 * 4 + 3], 255)
+
+    def test_logo_loader_uses_project_asset_path(self):
+        logo = Mock()
+
+        with patch("gui.main_window.tk.PhotoImage", return_value=logo) as photo_image:
+            loaded_logo = MainWindow._load_password_manager_logo()
+
+        self.assertIs(loaded_logo, logo)
+        photo_image.assert_called_once_with(
+            file=str(main_window.PASSWORD_MANAGER_LOGO)
+        )
+
+    def test_logo_loader_falls_back_when_asset_is_missing_or_invalid(self):
+        failures = (
+            OSError("missing logo"),
+            TclError("invalid logo"),
+        )
+        with patch("gui.main_window.logging.getLogger") as get_logger:
+            for failure in failures:
+                with self.subTest(failure=type(failure).__name__), patch(
+                    "gui.main_window.tk.PhotoImage", side_effect=failure
+                ):
+                    self.assertIsNone(MainWindow._load_password_manager_logo())
+
+        self.assertEqual(get_logger.return_value.warning.call_count, len(failures))
+
+    def test_main_interface_shows_logo_beside_heading_and_retains_reference(self):
+        window = SimpleNamespace(
+            _clear_window=Mock(),
+            geometry=Mock(),
+            _add_main_entry=Mock(),
+            _save_password_entry=Mock(),
+            _open_search_window=Mock(),
+            _display_all_password_entries=Mock(),
+            _load_password_manager_logo=Mock(),
+            show_start_screen=Mock(),
+        )
+        logo = Mock()
+        window._load_password_manager_logo.return_value = logo
+        labels = []
+
+        def make_label(*args, **kwargs):
+            widget = Mock()
+            labels.append((kwargs, widget))
+            return widget
+
+        with patch("gui.main_window.ttk.Frame", return_value=Mock()), patch(
+            "gui.main_window.ttk.Label", side_effect=make_label
+        ), patch("gui.main_window.ttk.Button", return_value=Mock()), patch(
+            "gui.main_window.tk.StringVar", side_effect=Mock
+        ):
+            MainWindow.show_main_interface(window, "fictional-user")
+
+        window._load_password_manager_logo.assert_called_once_with()
+        self.assertIs(window._password_manager_logo, logo)
+        logo_label = [
+            widget for options, widget in labels if options.get("image") is logo
+        ]
+        self.assertEqual(len(logo_label), 1)
+        logo_label[0].grid.assert_called_once_with(
+            column=0,
+            row=0,
+            rowspan=2,
+            sticky="w",
+            padx=(0, 14),
+            pady=(0, 14),
+        )
+        heading = [
+            widget
+            for options, widget in labels
+            if options.get("text") == "Password Manager"
+        ]
+        self.assertEqual(len(heading), 1)
+        heading[0].grid.assert_called_once_with(
+            column=1, row=0, columnspan=3, sticky="w"
         )
 
     def make_window(self, description="Email", username="fake-user",
